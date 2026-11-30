@@ -121,3 +121,15 @@ func TestStreamBoundsResponseSize(t *testing.T) {
 		t.Fatalf("error = %v, want ErrTooLarge", err)
 	}
 }
+
+func TestReadStreamBoundsAnUnterminatedLine(t *testing.T) {
+	const limit = 512
+	body := strings.NewReader(strings.Repeat("x", 4096))
+	_, _, err := readStream(context.Background(), body, limit, func(string) error { return nil })
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("error = %v, want ErrTooLarge", err)
+	}
+	if got := body.Size() - int64(body.Len()); got != limit+1 {
+		t.Errorf("read %d bytes before stopping, want %d", got, limit+1)
+	}
+}

@@ -49,22 +49,31 @@ func (c *Client) Stream(
 	}
 	defer resp.Body.Close()
 
+	return readStream(ctx, resp.Body, c.MaxResponse, onDelta)
+}
+
+func readStream(
+	ctx context.Context,
+	body io.Reader,
+	maxBytes int64,
+	onDelta func(string) error,
+) (*Message, Usage, error) {
 	var (
-		usage   Usage
-		finish  string
-		content strings.Builder
-		calls   = map[int]*ToolCall{}
-		order   []int
-		fed     int64
+		usage     Usage
+		finish    string
+		content   strings.Builder
+		calls     = map[int]*ToolCall{}
+		order     []int
+		bytesRead int64
 	)
 
-	// ReadString, not bufio.Scanner: Scanner caps line length, and a single
-	// tool-call delta can be longer than the default 64 KiB token.
-	reader := bufio.NewReader(resp.Body)
+	// Bound the input before ReadString buffers a whole line. One extra byte
+	// distinguishes an oversized stream from one that fits exactly.
+	reader := bufio.NewReader(io.LimitReader(body, maxBytes+1))
 	for {
 		line, readErr := reader.ReadString('\n')
-		fed += int64(len(line))
-		if fed > c.MaxResponse {
+		bytesRead += int64(len(line))
+		if bytesRead > maxBytes {
 			return nil, Usage{}, ErrTooLarge
 		}
 		if payload, ok := sseData(line); ok {
@@ -131,7 +140,7 @@ func (c *Client) Stream(
 			finish = "stop"
 		}
 	}
-	msg, usage, err := validate(&response{
+	return validate(&response{
 		Choices: []choice{{
 			Message: Message{
 				Role:      "assistant",
@@ -142,10 +151,6 @@ func (c *Client) Stream(
 		}},
 		Usage: usage,
 	})
-	if err != nil {
-		return nil, Usage{}, err
-	}
-	return msg, usage, nil
 }
 
 // sseData extracts the payload of one "data:" line. Comments, event names and
