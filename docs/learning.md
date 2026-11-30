@@ -1,8 +1,38 @@
 # 從四個工具學 Go agent
 
-先執行 `go test ./...`。測試用 `httptest.Server` 假模型，不需要 API key 就能驗證。實際對話先依 README 設定 Bifrost。
+## 離線練習
+
+假設只啟用 `read`，模型卻要求 `write`，下一輪模型會收到什麼？在專案根目錄執行這個測試。它用 `httptest.Server` 在本機回放兩輪對話，不需要設定 API key。
+
+```bash
+go test ./internal/agent -run '^TestToolFailuresComeBackToTheModel$' -v
+```
+
+輸出裡可以看到模型收到的工具結果：
+
+```text
+tool call-write {"ok":false,"error":"tool is not enabled: write"}
+```
+
+打開 [agent_test.go](../internal/agent/agent_test.go) 的 `TestToolFailuresComeBackToTheModel`，對照 [agent.go](../internal/agent/agent.go) 的 `Run`：
+
+1. 第一個請求帶著 `system` 和 `user` 兩則訊息。假模型回覆一筆 ID 為 `call-write` 的工具呼叫。
+2. `Run` 用 `append` 把這則 `assistant` 訊息加進 `messages`。因為只啟用 `read`，`registry.Execute` 回傳錯誤說明，再由 `Run` 加入一則 `tool` 訊息。
+3. 第二個請求帶著這四則訊息。`tool` 訊息的 `ToolCallID` 對應到先前的 `call-write`。假模型依腳本回答 `Recovered`，迴圈結束。
+
+想確認第二輪的訊息順序，可以在測試的 `second := (*seen)[1]` 後加上這段 Go 程式，再執行一次：
+
+```go
+for _, msg := range second.Messages {
+    t.Log(msg.Role)
+}
+```
+
+`range` 會依 slice 的順序取出每則訊息，因此你會依序看到 `system`、`user`、`assistant`、`tool`。
 
 ## 第一步：read 與 tool loop
+
+接下來的 CLI 練習會連上模型，請先完成 [README 的連線設定](../README.md#開始)。
 
 ```bash
 go run ./cmd/agent -stream=false -tools read "讀取 internal/agent/agent.go，說明模型如何取得工具結果"
@@ -18,7 +48,7 @@ go run ./cmd/agent -stream=false -tools read "讀取 internal/agent/agent.go，�
 
 `-tools read` 同時限制模型看到的規格與 dispatcher 允許的執行，因此模型即使要求 write，也只會得到 `{"ok":false,"error":"tool is not enabled: write"}`。
 
-Go 的重點在這裡：**error 是值**。`fsx.ReadText` 回傳 `(string, error)`，呼叫端決定要不要往上傳。`agent.Run` 把工具錯誤包成 tool message，把協定錯誤直接 return：
+Go 的重點在這裡：**error 是值**。`fsx.ReadText` 回傳 `(string, error)`，呼叫端決定如何處理。`Registry.Execute` 把工具錯誤編成 JSON 交給模型。模型請求本身失敗時，`agent.Run` 會附上回合編號並回傳錯誤：
 
 ```go
 if err != nil {
@@ -27,10 +57,6 @@ if err != nil {
 ```
 
 `%w` 是 wrap，不是字串拼接。測試可以用 `errors.Is(err, model.ErrProtocol)` 判斷「這是模型的錯」，不必比對錯誤文字。
-
-`-tools read` 只影響 `Registry`，不影響 tool loop 本身；`Registry.Execute` 永不回傳 error，因為工具失敗是給模型的資訊，不是給程式的異常。
-
-注意 Go 的慣例：`ctx context.Context` 永遠是第一個參數；`out`／接收者寫法；導出與未導出（`internal/` 之下的套件只有這個模組能用）。
 
 練習：改變 `start_line`、`limit` 與 `max_output`，觀察空檔、結尾換行、中文、超出 EOF 的結果。對照 `internal/tools/tools_test.go` 的 `TestReadLines`。
 
@@ -44,16 +70,18 @@ go run ./cmd/agent -stream=false -workspace /tmp/go-agent-practice -tools read,w
 
 閱讀 `internal/tools/tools.go` 的 `decode` → `internal/fsx/fsx.go` 的 `WriteText` → `editTool.Call`。
 
-參數驗證用 struct tag，而不是手寫 key 比對：
+`write` 用 struct tag 把 JSON 欄位對應到 Go 欄位：
 
 ```go
 var args struct {
-    Path    string `json:"path"`
-    Content string `json:"content"`
+    Path    string  `json:"path"`
+    Content *string `json:"content"`
 }
 ```
 
-`decode` 開啟 `DisallowUnknownFields`，所以模型多給一個 key 就會被明確拒絕，而不是被忽略。整輪 tool call 的格式在 `model.validate` 檢查，單一工具的參數在工具自己檢查。
+`Content` 使用 `*string`，因為空字串也是有效的輸入。解碼 `{"path":"a","content":""}` 時，指標指向空字串，工具會清空檔案。省略 `content` 或傳入 `null` 時，指標是 `nil`，工具會在寫檔前回報錯誤。`edit` 的 `new_text` 也遵守這個規則。
+
+`decode` 開啟 `DisallowUnknownFields`，所以模型多給一個 key 就會被明確拒絕。整輪 tool call 的格式在 `model.validate` 檢查，單一工具的參數在工具自己檢查。
 
 這裡採用「先驗證，再修改」：零匹配、多匹配、空舊文字都會在覆寫前失敗；只有唯一匹配才呼叫 `strings.Replace` 與 `fsx.WriteText`。`strings.Index(content[first+1:], old)` 從下一個 byte 再找一次：`aaa` 裡的 `aa` 互相重疊，仍然是歧義。刪除文字就是 `new_text=""`。
 
@@ -110,7 +138,7 @@ go run ./cmd/agent -tools read "用三句話說明 internal/model/stream.go"
 
 `internal/model/stream.go` 讀 SSE：每一行 `data: {...}` 是一個增量，`data: [DONE]` 結束。三個 Go 細節值得注意：
 
-1. 用 `bufio.Reader.ReadString`，不是 `bufio.Scanner`：Scanner 有單行長度上限，而一個 tool call 的 delta 可能很長。
+1. 先用 `io.LimitReader` 限制整份回應能讀取的位元組數，再用 `bufio.Reader.ReadString` 讀到換行。這樣即使某一行遲遲沒有換行，也能限制讀入的資料量。
 2. 增量要按 `index` 組回 `ToolCall`：`id`、`name` 通常只在第一個 chunk，`arguments` 會被切成好幾段。
 3. `onDelta` 是 callback，不是 channel。單一 reader goroutine 加一個 callback，讓取消只有一個來源（`ctx`），不必寫 `select`。
 
