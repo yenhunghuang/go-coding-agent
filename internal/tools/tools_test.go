@@ -119,6 +119,25 @@ func TestReadLines(t *testing.T) {
 	}
 }
 
+func TestWriteAcceptsEmptyContent(t *testing.T) {
+	registry, dir := setup(t, "write")
+	path := filepath.Join(dir, "a")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := succeed(t, registry, "write", `{"path":"a","content":""}`)
+	if got["bytes_written"] != float64(0) {
+		t.Errorf("bytes_written = %v, want 0", got["bytes_written"])
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(content) != 0 {
+		t.Errorf("file contains %q, want empty", content)
+	}
+}
+
 func TestEditValidatesBeforeWriting(t *testing.T) {
 	registry, dir := setup(t, "read", "write", "edit")
 	path := filepath.Join(dir, "a")
@@ -198,9 +217,13 @@ func TestRejectedCalls(t *testing.T) {
 		{"write", `{"path":"../escape","content":"x"}`, "escapes the workspace"},
 		{"write", `{"path":"no/parent","content":"x"}`, "missing parent"},
 		{"write", `{"path":"a","content":5}`, "content is not a string"},
+		{"write", `{"path":"a"}`, "missing content"},
+		{"write", `{"path":"a","content":null}`, "null content"},
 		{"write", `{"path":"a","content":"a\u0000b"}`, "NUL in content"},
 		{"write", fmt.Sprintf(`{"path":"a","content":%q}`,
 			strings.Repeat("x", fsx.MaxTextBytes+1)), "content too large"},
+		{"edit", `{"path":"a","old_text":"aaa"}`, "missing new_text"},
+		{"edit", `{"path":"a","old_text":"aaa","new_text":null}`, "null new_text"},
 		{"bash", `{"command":"true","timeout":0}`, "timeout below range"},
 		{"bash", `{"command":""}`, "empty command"},
 		{"nope", `{}`, "no such tool"},

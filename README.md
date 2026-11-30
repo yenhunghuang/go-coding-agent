@@ -19,7 +19,9 @@ go test ./...                 # 離線測試，不需要 Bifrost 或 API key
 go run ./cmd/agent --help
 ```
 
-先啟動並設定好 [Bifrost gateway](https://docs.getbifrost.ai/quickstart/gateway/setting-up)，在 gateway 設定 provider 憑證，再設定 client：
+第一次讀 Go agent，可以先做[離線練習](docs/learning.md#離線練習)，觀察工具執行失敗後，模型在下一輪會收到什麼。
+
+要連上真實模型，先啟動 [Bifrost gateway](https://docs.getbifrost.ai/quickstart/gateway/setting-up)，在 gateway 設定 provider 憑證，再設定 client：
 
 ```bash
 export OPENAI_BASE_URL="http://localhost:8080/v1"
@@ -85,7 +87,7 @@ internal/execx/       子程序、有界輸出、逾時與程序群組
 | 測試 | Mojo 寫的低階 mock HTTP server（raw socket） | `httptest.Server`、`t.TempDir()`、table-driven、`go test -race` |
 | 串流 | 列為未來工作 | 預設開啟，SSE 增量組回同一個驗證規則 |
 
-行為上有一處刻意不同：`{"limit": null}` 在 Go 版會保留預設值（`encoding/json` 對 `null` 是「不改动」），Mojo 版則視為參數錯誤。
+對於有預設值的選填整數，例如 `read` 的 `limit`，Go 版收到 `null` 時會保留預設值，Mojo 版則視為參數錯誤。
 
 ## 開發
 

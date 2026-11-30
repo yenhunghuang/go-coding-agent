@@ -51,28 +51,12 @@ func Run(
 	progress io.Writer,
 ) (string, error) {
 	messages := InitialMessages(cfg.Prompt)
+	schemas := registry.Schemas()
 	for turn := 1; turn <= cfg.MaxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		var (
-			assistant *model.Message
-			usage     model.Usage
-			err       error
-		)
-		if cfg.Stream {
-			assistant, usage, err = client.Stream(
-				ctx, cfg.Model, messages, registry.Schemas(),
-				func(delta string) error {
-					_, wErr := io.WriteString(progress, delta)
-					return wErr
-				},
-			)
-		} else {
-			assistant, usage, err = client.Complete(
-				ctx, cfg.Model, messages, registry.Schemas(),
-			)
-		}
+		assistant, usage, err := requestReply(ctx, cfg, client, messages, schemas, progress)
 		if err != nil {
 			return "", fmt.Errorf("turn %d: %w", turn, err)
 		}
@@ -99,4 +83,24 @@ func Run(
 	return "", fmt.Errorf(
 		"turn limit reached (%d); task may be incomplete", cfg.MaxTurns,
 	)
+}
+
+// requestReply returns one complete assistant message in either mode. When
+// streaming, the caller also sees each text fragment as it arrives.
+func requestReply(
+	ctx context.Context,
+	cfg *config.Config,
+	client *model.Client,
+	messages []model.Message,
+	schemas []model.Schema,
+	progress io.Writer,
+) (*model.Message, model.Usage, error) {
+	if !cfg.Stream {
+		return client.Complete(ctx, cfg.Model, messages, schemas)
+	}
+	writeDelta := func(delta string) error {
+		_, err := io.WriteString(progress, delta)
+		return err
+	}
+	return client.Stream(ctx, cfg.Model, messages, schemas, writeDelta)
 }

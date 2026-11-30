@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,11 +112,9 @@ func TestRunDrivesAFourToolLoop(t *testing.T) {
 	// The last call proves the edit landed on disk. bash is not guaranteed on
 	// Windows, so the read tool does the same job there.
 	verify := call("bash", `{"command":"test \"$(cat a)\" = new && echo passed"}`)
-	want := []string{"call-write", "call-read", "call-edit", "call-bash"}
 	verified := "passed"
 	if runtime.GOOS == "windows" {
 		verify = call("read", `{"path":"a"}`)
-		want[3] = "call-read"
 		verified = "new"
 	}
 	srv, seen := mockModel(t,
@@ -183,10 +182,12 @@ func TestRunDrivesAFourToolLoop(t *testing.T) {
 		t.Errorf("last tool output = %q, want it to contain %q",
 			outputs[len(outputs)-1], verified)
 	}
-	if strings.Join(ids, ",") != strings.Join(want, ",") {
-		t.Errorf("tool_call_ids = %v, want %v", ids, want)
+	wantIDs := []string{"call-write", "call-read", "call-edit", verify.ID}
+	if !slices.Equal(ids, wantIDs) {
+		t.Errorf("tool_call_ids = %v, want %v", ids, wantIDs)
 	}
-	for _, marker := range []string{"[tool] write", "[tool] read", "[tool] edit", "[tool] " + want[3][5:]} {
+	for _, name := range []string{"write", "read", "edit", verify.Function.Name} {
+		marker := "[tool] " + name
 		if !strings.Contains(progress.String(), marker) {
 			t.Errorf("progress is missing %q:\n%s", marker, progress.String())
 		}
@@ -226,6 +227,7 @@ func TestToolFailuresComeBackToTheModel(t *testing.T) {
 			toolMessage = msg
 		}
 	}
+	t.Logf("%s %s %s", toolMessage.Role, toolMessage.ToolCallID, toolMessage.Content)
 	if !strings.Contains(toolMessage.Content, "not enabled") {
 		t.Errorf("tool message = %q", toolMessage.Content)
 	}
