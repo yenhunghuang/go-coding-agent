@@ -95,8 +95,8 @@ type WriteResult struct {
 
 func (t writeTool) Call(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
+		Path    string  `json:"path"`
+		Content *string `json:"content"`
 	}
 	if err := decode(raw, &args); err != nil {
 		return nil, err
@@ -104,16 +104,19 @@ func (t writeTool) Call(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err := requireText("path", args.Path); err != nil {
 		return nil, err
 	}
+	// A missing or null value leaves the pointer nil. An explicit "" clears the file.
+	if args.Content == nil {
+		return nil, errors.New("content must be a string (use an empty string to clear the file)")
+	}
 	path, err := fsx.ResolvePath(t.cfg.Workspace, args.Path)
 	if err != nil {
 		return nil, err
 	}
-	// Empty content is allowed: truncating a file to nothing is a legitimate
-	// edit. Directories are not created, so "mkdir" stays an explicit bash call.
-	if err := fsx.WriteText(path, args.Content, fsx.MaxTextBytes); err != nil {
+	content := *args.Content
+	if err := fsx.WriteText(path, content, fsx.MaxTextBytes); err != nil {
 		return nil, err
 	}
-	return WriteResult{BytesWritten: len(args.Content)}, nil
+	return WriteResult{BytesWritten: len(content)}, nil
 }
 
 // editTool replaces exactly one occurrence of old_text. Validate first, mutate
@@ -129,9 +132,9 @@ type EditResult struct {
 
 func (t editTool) Call(ctx context.Context, raw json.RawMessage) (any, error) {
 	var args struct {
-		Path    string `json:"path"`
-		OldText string `json:"old_text"`
-		NewText string `json:"new_text"`
+		Path    string  `json:"path"`
+		OldText string  `json:"old_text"`
+		NewText *string `json:"new_text"`
 	}
 	if err := decode(raw, &args); err != nil {
 		return nil, err
@@ -141,6 +144,9 @@ func (t editTool) Call(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if err := requireText("old_text", args.OldText); err != nil {
 		return nil, err
+	}
+	if args.NewText == nil {
+		return nil, errors.New("new_text must be a string (use an empty string to delete the match)")
 	}
 	path, err := fsx.ResolvePath(t.cfg.Workspace, args.Path)
 	if err != nil {
@@ -159,7 +165,7 @@ func (t editTool) Call(ctx context.Context, raw json.RawMessage) (any, error) {
 	if strings.Index(content[first+1:], args.OldText) >= 0 {
 		return nil, errors.New("old_text is ambiguous; include more surrounding text")
 	}
-	updated := strings.Replace(content, args.OldText, args.NewText, 1)
+	updated := strings.Replace(content, args.OldText, *args.NewText, 1)
 	if err := fsx.WriteText(path, updated, fsx.MaxTextBytes); err != nil {
 		return nil, err
 	}
